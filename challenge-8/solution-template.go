@@ -3,63 +3,109 @@ package challenge8
 
 import (
 	"errors"
+	"fmt"
+	"sync"
 	// Add any other necessary imports
 )
 
 // Client represents a connected chat client
 type Client struct {
+	Name      string
+	MsgIn     chan string
+	connected bool
+
 	// TODO: Implement this struct
 	// Hint: username, message channel, mutex, disconnected flag
 }
 
 // Send sends a message to the client
 func (c *Client) Send(message string) {
-	// TODO: Implement this method
-	// Hint: thread-safe, non-blocking send
+	if !c.connected {
+		return
+	}
+
+	c.MsgIn <- message
 }
 
 // Receive returns the next message for the client (blocking)
 func (c *Client) Receive() string {
-	// TODO: Implement this method
-	// Hint: read from channel, handle closed channel
-	return ""
+	msg := <-c.MsgIn
+	return msg
 }
 
 // ChatServer manages client connections and message routing
 type ChatServer struct {
-	// TODO: Implement this struct
-	// Hint: clients map, mutex
+	Clients   map[string]*Client
+	ClientsMu sync.Mutex
 }
 
 // NewChatServer creates a new chat server instance
 func NewChatServer() *ChatServer {
 	// TODO: Implement this function
-	return nil
+	server := &ChatServer{Clients: make(map[string]*Client)}
+	return server
 }
 
 // Connect adds a new client to the chat server
 func (s *ChatServer) Connect(username string) (*Client, error) {
-	// TODO: Implement this method
-	// Hint: check username, create client, add to map
-	return nil, nil
+	s.ClientsMu.Lock()
+	defer s.ClientsMu.Unlock()
+
+	if s.Clients[username] != nil {
+		return nil, ErrUsernameAlreadyTaken
+	}
+
+	c := &Client{Name: username, MsgIn: make(chan string, ClientMsgBuffer), connected: true}
+	s.Clients[username] = c
+
+	return c, nil
 }
 
 // Disconnect removes a client from the chat server
 func (s *ChatServer) Disconnect(client *Client) {
-	// TODO: Implement this method
-	// Hint: remove from map, close channels
+	s.ClientsMu.Lock()
+	defer s.ClientsMu.Unlock()
+
+	if s.Clients[client.Name] != nil {
+		client.connected = false
+		close(client.MsgIn)
+		delete(s.Clients, client.Name)
+	}
 }
 
 // Broadcast sends a message to all connected clients
 func (s *ChatServer) Broadcast(sender *Client, message string) {
-	// TODO: Implement this method
-	// Hint: format message, send to all clients
+	s.ClientsMu.Lock()
+	defer s.ClientsMu.Unlock()
+
+	msg := fmt.Sprintf("%s: %s", sender.Name, message)
+	for _, client := range s.Clients {
+		if client.Name == sender.Name {
+			continue
+		}
+
+		client.Send(msg)
+	}
 }
 
 // PrivateMessage sends a message to a specific client
 func (s *ChatServer) PrivateMessage(sender *Client, recipient string, message string) error {
 	// TODO: Implement this method
 	// Hint: find recipient, check errors, send message
+	s.ClientsMu.Lock()
+	defer s.ClientsMu.Unlock()
+
+	if !sender.connected {
+		return ErrClientDisconnected
+	}
+
+	if s.Clients[recipient] == nil {
+		return ErrRecipientNotFound
+	}
+
+	msg := fmt.Sprintf("%s: %s", sender.Name, message)
+	s.Clients[recipient].Send(msg)
+
 	return nil
 }
 
@@ -70,3 +116,5 @@ var (
 	ErrClientDisconnected   = errors.New("client disconnected")
 	// Add more error types as needed
 )
+
+var ClientMsgBuffer = 10
