@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -54,6 +55,14 @@ func NewTokenBucketLimiter(rate int, burst int) RateLimiter {
 	}
 }
 
+func (tb *TokenBucketLimiter) tbRefill() {
+	now := time.Now()
+	elapsed := now.Sub(tb.lastRefill).Seconds()
+	// fmt.Printf("- elapsed: %f, tokens: %f, new: %f\n", elapsed, tb.tokens, min(tb.tokens+elapsed*float64(tb.rate), float64(tb.burst)))
+	tb.lastRefill = now
+	tb.tokens = min(tb.tokens+elapsed*float64(tb.rate), float64(tb.burst))
+}
+
 func (tb *TokenBucketLimiter) Allow() bool {
 	// TODO: Implement Allow method for token bucket
 	// 1. Calculate time elapsed since last refill
@@ -61,13 +70,40 @@ func (tb *TokenBucketLimiter) Allow() bool {
 	// 3. Cap tokens at burst capacity
 	// 4. If tokens >= 1, consume one token and return true
 	// 5. Update metrics
-	return false
+
+	tb.mu.Lock()
+	defer tb.mu.Unlock()
+
+	tb.tbRefill()
+	tb.metrics.TotalRequests++
+
+	if tb.tokens < 1.0 {
+		tb.metrics.DeniedRequests++
+		return false
+	}
+
+	tb.metrics.AllowedRequests++
+	tb.tokens--
+	return true
 }
 
 func (tb *TokenBucketLimiter) AllowN(n int) bool {
 	// TODO: Implement AllowN method for token bucket
 	// Similar to Allow() but check for n tokens availability
-	return false
+	tb.mu.Lock()
+	defer tb.mu.Unlock()
+
+	tb.tbRefill()
+	tb.metrics.TotalRequests++
+
+	if tb.tokens < float64(n) {
+		tb.metrics.DeniedRequests++
+		return false
+	}
+
+	tb.metrics.AllowedRequests++
+	tb.tokens -= float64(n)
+	return true
 }
 
 func (tb *TokenBucketLimiter) Wait(ctx context.Context) error {
@@ -76,12 +112,39 @@ func (tb *TokenBucketLimiter) Wait(ctx context.Context) error {
 	// 2. Calculate wait time based on token deficit
 	// 3. Use context timeout and cancellation
 	// 4. Update average wait time metrics
-	return nil
+
+	atomic.AddInt64(&tb.metrics.TotalRequests, 1)
+
+	if tb.Allow() {
+		atomic.AddInt64(&tb.metrics.AllowedRequests, 1)
+		return nil
+	}
+
+	// validate how many what remains till 1 whole token and divide by rate - this should eventually give us
+	// smaller value than rate / sec because there might be always a fraction of tokens left
+	waitTime := time.Duration(max((1.0-tb.tokens), 0) / float64(tb.rate) * float64(time.Second))
+
+	for {
+		select {
+		case <-ctx.Done():
+			atomic.AddInt64(&tb.metrics.DeniedRequests, 1)
+			return ctx.Err()
+		case <-time.After(waitTime):
+			if tb.Allow() {
+				atomic.AddInt64(&tb.metrics.AllowedRequests, 1)
+				return nil
+			}
+		}
+	}
 }
 
 func (tb *TokenBucketLimiter) WaitN(ctx context.Context, n int) error {
-	// TODO: Implement blocking WaitN method
-	// Similar to Wait() but for n tokens
+	for cnt := 0; cnt < n; cnt++ {
+		if err := tb.Wait(ctx); err != nil {
+			return err
+		}
+	}
+
 	return nil
 }
 
@@ -193,8 +256,16 @@ func NewFixedWindowLimiter(rate int, windowSize time.Duration) RateLimiter {
 		rate:         rate,
 		windowSize:   windowSize,
 		windowStart:  time.Now(),
-		requestCount: 0,
+		requestCount: rate,
 		metrics:      RateLimiterMetrics{},
+	}
+}
+
+func (fw *FixedWindowLimiter) fwRefill() {
+	elapsed := time.Since(fw.windowStart)
+	if fw.windowSize <= elapsed {
+		fw.windowStart = time.Now()
+		fw.requestCount = fw.rate
 	}
 }
 
@@ -204,21 +275,72 @@ func (fw *FixedWindowLimiter) Allow() bool {
 	// 2. If new window, reset counter and window start time
 	// 3. If request count < rate, increment and allow
 	// 4. Update metrics
-	return false
+
+	fw.mu.Lock()
+	defer fw.mu.Unlock()
+	fw.metrics.TotalRequests++
+
+	fw.fwRefill()
+
+	if fw.requestCount <= 0 {
+		fw.metrics.DeniedRequests++
+		return false
+	}
+
+	fw.requestCount--
+	fw.metrics.AllowedRequests++
+	return true
 }
 
 func (fw *FixedWindowLimiter) AllowN(n int) bool {
 	// TODO: Implement AllowN method for fixed window
-	return false
+	fw.mu.Lock()
+	defer fw.mu.Unlock()
+	fw.metrics.TotalRequests += int64(n)
+
+	fw.fwRefill()
+
+	if fw.requestCount < n {
+		fw.metrics.DeniedRequests += int64(n)
+		return false
+	}
+
+	fw.requestCount -= n
+	fw.metrics.AllowedRequests += int64(n)
+	return true
 }
 
 func (fw *FixedWindowLimiter) Wait(ctx context.Context) error {
-	// TODO: Implement blocking Wait method for fixed window
-	return nil
+	atomic.AddInt64(&fw.metrics.TotalRequests, 1)
+
+	if fw.Allow() {
+		atomic.AddInt64(&fw.metrics.AllowedRequests, 1)
+		return nil
+	}
+
+	waitTime := fw.windowSize - min(fw.windowSize, time.Since(fw.windowStart))
+
+	for {
+		select {
+		case <-ctx.Done():
+			atomic.AddInt64(&fw.metrics.DeniedRequests, 1)
+			return ctx.Err()
+		case <-time.After(waitTime):
+			if fw.Allow() {
+				atomic.AddInt64(&fw.metrics.AllowedRequests, 1)
+				return nil
+			}
+		}
+	}
 }
 
 func (fw *FixedWindowLimiter) WaitN(ctx context.Context, n int) error {
-	// TODO: Implement blocking WaitN method for fixed window
+	for cnt := 0; cnt < n; cnt++ {
+		if err := fw.Wait(ctx); err != nil {
+			return err
+		}
+	}
+
 	return nil
 }
 
@@ -235,7 +357,7 @@ func (fw *FixedWindowLimiter) Reset() {
 	fw.mu.Lock()
 	defer fw.mu.Unlock()
 	fw.windowStart = time.Now()
-	fw.requestCount = 0
+	fw.requestCount = fw.rate
 	fw.metrics = RateLimiterMetrics{}
 }
 
@@ -321,12 +443,19 @@ type AdaptiveRateLimiter struct {
 
 // Demo function to show basic usage
 func main() {
-	fmt.Println("Rate Limiter Challenge - Solution Template")
-	fmt.Println("Implement the TODO sections to complete the challenge")
-
-	// Example usage once implemented:
-	// limiter := NewTokenBucketLimiter(10, 5)
-	// if limiter.Allow() {
-	//     fmt.Println("Request allowed")
+	limiter := NewTokenBucketLimiter(10, 1)
+	if limiter.Allow() {
+		fmt.Println("Request allowed 1")
+	}
+	time.Sleep(200 * time.Millisecond)
+	// if limiter.Wait(context.Background()) == nil {
+	// 	fmt.Println("Request wait allowed 1")
 	// }
+	if limiter.Allow() {
+		fmt.Println("Request allowed 2")
+	}
+	time.Sleep(100 * time.Millisecond)
+	if limiter.Allow() {
+		fmt.Println("Request allowed 3")
+	}
 }

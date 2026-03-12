@@ -78,6 +78,32 @@ func TestTokenBucketLimiter_Wait(t *testing.T) {
 	}
 }
 
+func TestTokenBucketLimiter_WaitN(t *testing.T) {
+	limiter := NewTokenBucketLimiter(10, 1) // 10 req/sec, burst of 1
+
+	// Exhaust initial token
+	if !limiter.Allow() {
+		t.Fatal("Expected 1 request to be allowed")
+	}
+
+	// Test waiting for next token
+	ctx, cancel := context.WithTimeout(context.Background(), 600*time.Millisecond)
+	defer cancel()
+
+	start := time.Now()
+	err := limiter.WaitN(ctx, 5)
+	elapsed := time.Since(start)
+
+	if err != nil {
+		t.Errorf("Expected Wait to succeed, got error: %v", err)
+	}
+
+	// Should wait approximately 100ms
+	if elapsed < 400*time.Millisecond || elapsed > 550*time.Millisecond {
+		t.Errorf("Expected wait time around 500ms, got %v", elapsed)
+	}
+}
+
 func TestTokenBucketLimiter_WaitTimeout(t *testing.T) {
 	limiter := NewTokenBucketLimiter(1, 1) // 1 req/sec, burst of 1
 
@@ -209,6 +235,77 @@ func TestFixedWindowLimiter_Basic(t *testing.T) {
 	// Should be allowed in new window
 	if !limiter.Allow() {
 		t.Error("Expected request to be allowed in new window")
+	}
+}
+
+func TestFixedWindowLimiter_AllowN(t *testing.T) {
+	limiter := NewFixedWindowLimiter(3, 100*time.Millisecond)
+
+	// Test allowing multiple tokens at once
+	if !limiter.AllowN(3) {
+		t.Error("Expected AllowN(3) to succeed")
+	}
+
+	if limiter.AllowN(1) {
+		t.Error("Expected AllowN(1) to fail after consuming all 3 tokens")
+	}
+
+	time.Sleep(100 * time.Millisecond)
+
+	if !limiter.AllowN(3) {
+		t.Error("Expected AllowN(3) to succeed with 2 tokens after refill")
+	}
+}
+
+func TestFixedWindowLimiter_Wait(t *testing.T) {
+	limiter := NewFixedWindowLimiter(1, 100*time.Millisecond)
+
+	// Exhaust initial token
+	if !limiter.Allow() {
+		t.Fatal("Expected first request to be allowed")
+	}
+
+	// Test waiting for next token
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+
+	start := time.Now()
+	err := limiter.Wait(ctx)
+	elapsed := time.Since(start)
+
+	if err != nil {
+		t.Errorf("Expected Wait to succeed, got error: %v", err)
+	}
+
+	// Should wait approximately 100ms
+	if elapsed < 50*time.Millisecond || elapsed > 200*time.Millisecond {
+		t.Errorf("Expected wait time around 100ms, got %v", elapsed)
+	}
+}
+
+func TestFixedWindowLimiter_WaitN(t *testing.T) {
+	limiter := NewFixedWindowLimiter(3, 100*time.Millisecond)
+
+	// Exhaust initial token
+	if !limiter.AllowN(3) {
+		t.Fatal("Expected AllowN(3) requests to be allowed")
+	}
+
+	// Test waiting for next token
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+
+	start := time.Now()
+	err := limiter.WaitN(ctx, 5)
+	elapsed := time.Since(start)
+
+	if err != nil {
+		t.Errorf("Expected Wait to succeed, got error: %v", err)
+	}
+
+	// Should wait approximately 100ms
+	if elapsed < 100*time.Millisecond || elapsed > 250*time.Millisecond {
+		t.Errorf("Expected wait time around 2000ms, got %v", elapsed)
 	}
 }
 
