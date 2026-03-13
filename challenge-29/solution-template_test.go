@@ -183,6 +183,96 @@ func TestSlidingWindowLimiter_Basic(t *testing.T) {
 	}
 }
 
+func TestSlidingWindowLimiter_AllowN(t *testing.T) {
+	limiter := NewSlidingWindowLimiter(5, time.Second) // 5 req/sec
+
+	if !limiter.AllowN(5) {
+		t.Errorf("Expected 5 requests to be allowed initially")
+	}
+
+	if limiter.AllowN(2) {
+		t.Errorf("Expected following 2 requests to be disallowed")
+	}
+
+	// Wait for window to slide and test again
+	time.Sleep(1100 * time.Millisecond)
+	if !limiter.Allow() {
+		t.Error("Expected request to be allowed after window slide")
+	}
+}
+
+func TestSlidingWindowLimiter_Wait(t *testing.T) {
+	limiter := NewSlidingWindowLimiter(3, time.Second) // 3 req/sec
+
+	if !limiter.Allow() {
+		t.Errorf("Expected 1st request to be allowed initially")
+	}
+
+	time.Sleep(300 * time.Millisecond)
+
+	if !limiter.Allow() {
+		t.Errorf("Expected 2nd request to be allowed initially")
+	}
+
+	time.Sleep(300 * time.Millisecond)
+
+	if !limiter.Allow() {
+		t.Errorf("Expected 3r request to be allowed initially")
+	}
+
+	// Test waiting for next token
+	ctx, cancel := context.WithTimeout(context.Background(), 550*time.Millisecond)
+	defer cancel()
+
+	start := time.Now()
+	err := limiter.Wait(ctx)
+	elapsed := time.Since(start)
+
+	if err != nil {
+		t.Errorf("Expected Wait to succeed, got error: %v", err)
+	}
+
+	if elapsed < 350*time.Millisecond || elapsed > 550*time.Millisecond {
+		t.Errorf("Expected wait time around 400ms, got %v", elapsed)
+	}
+}
+
+func TestSlidingWindowLimiter_WaitN(t *testing.T) {
+	limiter := NewSlidingWindowLimiter(3, time.Second) // 3 req/sec
+
+	if !limiter.Allow() {
+		t.Errorf("Expected 1st request to be allowed initially")
+	}
+
+	time.Sleep(300 * time.Millisecond)
+
+	if !limiter.Allow() {
+		t.Errorf("Expected 2nd request to be allowed initially")
+	}
+
+	time.Sleep(300 * time.Millisecond)
+
+	if !limiter.Allow() {
+		t.Errorf("Expected 3r request to be allowed initially")
+	}
+
+	// Test waiting for next token
+	ctx, cancel := context.WithTimeout(context.Background(), 800*time.Millisecond)
+	defer cancel()
+
+	start := time.Now()
+	err := limiter.WaitN(ctx, 2)
+	elapsed := time.Since(start)
+
+	if err != nil {
+		t.Errorf("Expected Wait to succeed, got error: %v", err)
+	}
+
+	if elapsed < 650*time.Millisecond || elapsed > 850*time.Millisecond {
+		t.Errorf("Expected wait time around 700ms, got %v", elapsed)
+	}
+}
+
 func TestSlidingWindowLimiter_WindowSliding(t *testing.T) {
 	limiter := NewSlidingWindowLimiter(2, 100*time.Millisecond) // 2 req per 100ms
 

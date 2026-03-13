@@ -193,28 +193,98 @@ func NewSlidingWindowLimiter(rate int, windowSize time.Duration) RateLimiter {
 	}
 }
 
+func (sw *SlidingWindowLimiter) swRefill() {
+	// remove old timestamps
+	oldestRequest := time.Now().Add(-sw.windowSize)
+	lastIdx := -1
+	for idx, val := range sw.requests {
+		if val.After(oldestRequest) {
+			lastIdx = idx
+			break
+		}
+	}
+
+	// if the lastIdx ==  -1 then all request are old
+	if lastIdx == -1 {
+		sw.requests = make([]time.Time, 0)
+	} else {
+		sw.requests = append([]time.Time{}, sw.requests[lastIdx:]...)
+	}
+}
+
 func (sw *SlidingWindowLimiter) Allow() bool {
-	// TODO: Implement Allow method for sliding window
-	// 1. Remove old requests outside the window
-	// 2. Check if current request count < rate
-	// 3. If allowed, add current timestamp to requests
-	// 4. Update metrics
-	return false
+	return sw.AllowN(1)
 }
 
 func (sw *SlidingWindowLimiter) AllowN(n int) bool {
-	// TODO: Implement AllowN method for sliding window
+	sw.mu.Lock()
+	defer sw.mu.Unlock()
+
+	sw.metrics.TotalRequests += int64(n)
+	sw.swRefill()
+
+	// count number of actual requests and decided whether a new request would be allowed
+	if len(sw.requests)+n <= sw.rate {
+		sw.metrics.AllowedRequests += int64(n)
+		newRequests := make([]time.Time, 0)
+		now := time.Now()
+		for i := 0; i < n; i++ {
+			newRequests = append(newRequests, now)
+		}
+		sw.requests = append(sw.requests, newRequests...)
+		return true
+	}
+
+	sw.metrics.DeniedRequests += int64(n)
 	return false
 }
 
 func (sw *SlidingWindowLimiter) Wait(ctx context.Context) error {
-	// TODO: Implement blocking Wait method for sliding window
-	return nil
+	return sw.WaitN(ctx, 1)
 }
 
 func (sw *SlidingWindowLimiter) WaitN(ctx context.Context, n int) error {
-	// TODO: Implement blocking WaitN method for sliding window
-	return nil
+	atomic.AddInt64(&sw.metrics.TotalRequests, int64(n))
+
+	if sw.AllowN(n) {
+		atomic.AddInt64(&sw.metrics.AllowedRequests, int64(n))
+		return nil
+	}
+
+	// calculate how long to wait until some of the requests are removed
+	// there might be eventually 3 situations:
+	// 1) requests is empty , waitTime = 0
+	// 2) there are 'n' or more requests, hence use the n-th request for waitTime
+	// 3) there are less than 'n' requests, use the last request to waitTime
+	calculate_wait_time := func() time.Duration {
+		sw.mu.Lock()
+		waitTime := time.Duration(0)
+		if len(sw.requests) >= n {
+			waitTime = min(sw.windowSize-time.Since(sw.requests[n-1]), 0)
+		} else if len(sw.requests) > 1 {
+			waitTime = min(sw.windowSize-time.Since(sw.requests[len(sw.requests)-1]), 0)
+		}
+		sw.mu.Unlock()
+
+		return waitTime
+	}
+
+	waitTime := calculate_wait_time()
+
+	for {
+		select {
+		case <-ctx.Done():
+			atomic.AddInt64(&sw.metrics.DeniedRequests, int64(n))
+			return ctx.Err()
+		case <-time.After(waitTime):
+			if sw.AllowN(n) {
+				atomic.AddInt64(&sw.metrics.AllowedRequests, int64(n))
+				return nil
+			} else {
+				waitTime = calculate_wait_time()
+			}
+		}
+	}
 }
 
 func (sw *SlidingWindowLimiter) Limit() int {
