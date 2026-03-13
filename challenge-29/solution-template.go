@@ -64,27 +64,7 @@ func (tb *TokenBucketLimiter) tbRefill() {
 }
 
 func (tb *TokenBucketLimiter) Allow() bool {
-	// TODO: Implement Allow method for token bucket
-	// 1. Calculate time elapsed since last refill
-	// 2. Add tokens based on elapsed time and rate
-	// 3. Cap tokens at burst capacity
-	// 4. If tokens >= 1, consume one token and return true
-	// 5. Update metrics
-
-	tb.mu.Lock()
-	defer tb.mu.Unlock()
-
-	tb.tbRefill()
-	tb.metrics.TotalRequests++
-
-	if tb.tokens < 1.0 {
-		tb.metrics.DeniedRequests++
-		return false
-	}
-
-	tb.metrics.AllowedRequests++
-	tb.tokens--
-	return true
+	return tb.AllowN(1)
 }
 
 func (tb *TokenBucketLimiter) AllowN(n int) bool {
@@ -107,45 +87,32 @@ func (tb *TokenBucketLimiter) AllowN(n int) bool {
 }
 
 func (tb *TokenBucketLimiter) Wait(ctx context.Context) error {
-	// TODO: Implement blocking Wait method
-	// 1. If Allow() returns true, return immediately
-	// 2. Calculate wait time based on token deficit
-	// 3. Use context timeout and cancellation
-	// 4. Update average wait time metrics
+	return tb.WaitN(ctx, 1)
+}
 
-	atomic.AddInt64(&tb.metrics.TotalRequests, 1)
+func (tb *TokenBucketLimiter) WaitN(ctx context.Context, n int) error {
+	atomic.AddInt64(&tb.metrics.TotalRequests, int64(n))
 
-	if tb.Allow() {
-		atomic.AddInt64(&tb.metrics.AllowedRequests, 1)
+	if tb.AllowN(n) {
+		atomic.AddInt64(&tb.metrics.AllowedRequests, int64(n))
 		return nil
 	}
 
-	// validate how many what remains till 1 whole token and divide by rate - this should eventually give us
-	// smaller value than rate / sec because there might be always a fraction of tokens left
-	waitTime := time.Duration(max((1.0-tb.tokens), 0) / float64(tb.rate) * float64(time.Second))
+	// validate how many new tokens are needed
+	waitTime := time.Duration(max((float64(n)-tb.tokens), 0) / float64(tb.rate) * float64(time.Second))
 
 	for {
 		select {
 		case <-ctx.Done():
-			atomic.AddInt64(&tb.metrics.DeniedRequests, 1)
+			atomic.AddInt64(&tb.metrics.DeniedRequests, int64(n))
 			return ctx.Err()
 		case <-time.After(waitTime):
-			if tb.Allow() {
-				atomic.AddInt64(&tb.metrics.AllowedRequests, 1)
+			if tb.AllowN(n) {
+				atomic.AddInt64(&tb.metrics.AllowedRequests, int64(n))
 				return nil
 			}
 		}
 	}
-}
-
-func (tb *TokenBucketLimiter) WaitN(ctx context.Context, n int) error {
-	for cnt := 0; cnt < n; cnt++ {
-		if err := tb.Wait(ctx); err != nil {
-			return err
-		}
-	}
-
-	return nil
 }
 
 func (tb *TokenBucketLimiter) Limit() int {
@@ -340,26 +307,7 @@ func (fw *FixedWindowLimiter) fwRefill() {
 }
 
 func (fw *FixedWindowLimiter) Allow() bool {
-	// TODO: Implement Allow method for fixed window
-	// 1. Check if current time is in a new window
-	// 2. If new window, reset counter and window start time
-	// 3. If request count < rate, increment and allow
-	// 4. Update metrics
-
-	fw.mu.Lock()
-	defer fw.mu.Unlock()
-	fw.metrics.TotalRequests++
-
-	fw.fwRefill()
-
-	if fw.requestCount <= 0 {
-		fw.metrics.DeniedRequests++
-		return false
-	}
-
-	fw.requestCount--
-	fw.metrics.AllowedRequests++
-	return true
+	return fw.AllowN(1)
 }
 
 func (fw *FixedWindowLimiter) AllowN(n int) bool {
@@ -381,10 +329,14 @@ func (fw *FixedWindowLimiter) AllowN(n int) bool {
 }
 
 func (fw *FixedWindowLimiter) Wait(ctx context.Context) error {
-	atomic.AddInt64(&fw.metrics.TotalRequests, 1)
+	return fw.WaitN(ctx, 1)
+}
 
-	if fw.Allow() {
-		atomic.AddInt64(&fw.metrics.AllowedRequests, 1)
+func (fw *FixedWindowLimiter) WaitN(ctx context.Context, n int) error {
+	atomic.AddInt64(&fw.metrics.TotalRequests, int64(n))
+
+	if fw.AllowN(n) {
+		atomic.AddInt64(&fw.metrics.AllowedRequests, int64(n))
 		return nil
 	}
 
@@ -393,25 +345,15 @@ func (fw *FixedWindowLimiter) Wait(ctx context.Context) error {
 	for {
 		select {
 		case <-ctx.Done():
-			atomic.AddInt64(&fw.metrics.DeniedRequests, 1)
+			atomic.AddInt64(&fw.metrics.DeniedRequests, int64(n))
 			return ctx.Err()
 		case <-time.After(waitTime):
-			if fw.Allow() {
-				atomic.AddInt64(&fw.metrics.AllowedRequests, 1)
+			if fw.AllowN(n) {
+				atomic.AddInt64(&fw.metrics.AllowedRequests, int64(n))
 				return nil
 			}
 		}
 	}
-}
-
-func (fw *FixedWindowLimiter) WaitN(ctx context.Context, n int) error {
-	for cnt := 0; cnt < n; cnt++ {
-		if err := fw.Wait(ctx); err != nil {
-			return err
-		}
-	}
-
-	return nil
 }
 
 func (fw *FixedWindowLimiter) Limit() int {

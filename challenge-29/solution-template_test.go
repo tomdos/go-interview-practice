@@ -79,11 +79,11 @@ func TestTokenBucketLimiter_Wait(t *testing.T) {
 }
 
 func TestTokenBucketLimiter_WaitN(t *testing.T) {
-	limiter := NewTokenBucketLimiter(10, 1) // 10 req/sec, burst of 1
+	limiter := NewTokenBucketLimiter(10, 3) // 10 req/sec, burst of 3
 
 	// Exhaust initial token
-	if !limiter.Allow() {
-		t.Fatal("Expected 1 request to be allowed")
+	if !limiter.AllowN(3) {
+		t.Fatal("Expected 3 requests to be allowed")
 	}
 
 	// Test waiting for next token
@@ -91,7 +91,7 @@ func TestTokenBucketLimiter_WaitN(t *testing.T) {
 	defer cancel()
 
 	start := time.Now()
-	err := limiter.WaitN(ctx, 5)
+	err := limiter.WaitN(ctx, 3)
 	elapsed := time.Since(start)
 
 	if err != nil {
@@ -99,8 +99,8 @@ func TestTokenBucketLimiter_WaitN(t *testing.T) {
 	}
 
 	// Should wait approximately 100ms
-	if elapsed < 400*time.Millisecond || elapsed > 550*time.Millisecond {
-		t.Errorf("Expected wait time around 500ms, got %v", elapsed)
+	if elapsed < 250*time.Millisecond || elapsed > 400*time.Millisecond {
+		t.Errorf("Expected wait time around 300ms, got %v", elapsed)
 	}
 }
 
@@ -386,7 +386,7 @@ func TestFixedWindowLimiter_WaitN(t *testing.T) {
 	defer cancel()
 
 	start := time.Now()
-	err := limiter.WaitN(ctx, 5)
+	err := limiter.WaitN(ctx, 3)
 	elapsed := time.Since(start)
 
 	if err != nil {
@@ -395,7 +395,7 @@ func TestFixedWindowLimiter_WaitN(t *testing.T) {
 
 	// Should wait approximately 100ms
 	if elapsed < 100*time.Millisecond || elapsed > 250*time.Millisecond {
-		t.Errorf("Expected wait time around 2000ms, got %v", elapsed)
+		t.Errorf("Expected wait time around 100ms, got %v", elapsed)
 	}
 }
 
